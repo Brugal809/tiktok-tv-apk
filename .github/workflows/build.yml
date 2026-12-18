@@ -2,11 +2,11 @@ name: Build TikTok TV APK
 
 on:
   push:
-    branches: [ "main", "djromito/**" ]
+    branches: [ "djromito/**" ]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -25,9 +25,14 @@ jobs:
         run: gradle assembleDebug
       - name: Rename APK
         run: cp app/build/outputs/apk/debug/app-debug.apk tiktok-tv-experimental.apk
-      - name: Upload experimental APK
-        uses: actions/upload-artifact@v4
+      - name: Publish experimental APK
+        if: startsWith(github.ref, 'refs/heads/djromito/')
+        uses: softprops/action-gh-release@v2
         with:
-          name: tiktok-tv-experimental
-          path: tiktok-tv-experimental.apk
-          if-no-files-found: error
+          tag_name: experimental-${{ github.run_id }}
+          target_commitish: ${{ github.sha }}
+          name: TikTok TV - DjRomito Experimental
+          prerelease: true
+          make_latest: false
+          files: tiktok-tv-experimental.apk
+          fail_on_unmatched_files: true

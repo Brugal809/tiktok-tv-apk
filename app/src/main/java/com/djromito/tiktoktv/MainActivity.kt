@@ -2,27 +2,62 @@ package com.djromito.tiktoktv
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 
 class MainActivity : Activity() {
 
     private lateinit var webView: WebView
+    private lateinit var cursorView: View
     private var lastOkPressTime = 0L
+
+    private var cursorX = 500f
+    private var cursorY = 300f
+    private val cursorSize = 28
+
+    // Estado de arrastre (para puzzles de verificación humana)
+    private var isDragging = false
+    private var dragDownTime = 0L
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        webView = WebView(this)
-        setContentView(webView)
+        val root = FrameLayout(this)
 
-        // Mantener sesión del código QR
+        webView = WebView(this)
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        webView.isFocusable = true
+        webView.isFocusableInTouchMode = true
+        root.addView(webView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        cursorView = View(this)
+        updateCursorAppearance(false)
+        root.addView(cursorView, FrameLayout.LayoutParams(cursorSize, cursorSize))
+
+        setContentView(root)
+
+        webView.post {
+            cursorX = webView.width / 2f
+            cursorY = webView.height / 2f
+            updateCursorPosition()
+        }
+
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
         cookieManager.setAcceptThirdPartyCookies(webView, true)
@@ -30,9 +65,11 @@ class MainActivity : Activity() {
         with(webView.settings) {
             javaScriptEnabled = true
             domStorageEnabled = true
+            databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
             cacheMode = WebSettings.LOAD_DEFAULT
-            // User-Agent de escritorio para que cargue el login por QR y los atajos de teclado
+            setRenderPriority(WebSettings.RenderPriority.HIGH)
+            loadsImagesAutomatically = true
             userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
         }
 
@@ -47,106 +84,222 @@ class MainActivity : Activity() {
         webView.loadUrl("https://www.tiktok.com/foryou")
     }
 
+    private fun updateCursorAppearance(dragging: Boolean) {
+        val outer = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(if (dragging) Color.argb(200, 254, 44, 85) else Color.argb(210, 255, 255, 255))
+            setStroke(3, Color.BLACK)
+        }
+        val dot = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(if (dragging) Color.WHITE else Color.RED)
+        }
+        val layer = LayerDrawable(arrayOf(outer, dot)).apply {
+            setLayerInset(1, 10, 10, 10, 10)
+        }
+        cursorView.background = layer
+    }
+
+    private fun getCenterX() = cursorX + cursorSize / 2f
+    private fun getCenterY() = cursorY + cursorSize / 2f
+
+    private fun updateCursorPosition() {
+        cursorX = cursorX.coerceIn(0f, (webView.width - cursorSize).toFloat().coerceAtLeast(0f))
+        cursorY = cursorY.coerceIn(0f, (webView.height - cursorSize).toFloat().coerceAtLeast(0f))
+        cursorView.x = cursorX
+        cursorView.y = cursorY
+
+        if (isDragging) {
+            val moveEvent = MotionEvent.obtain(
+                dragDownTime,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_MOVE,
+                getCenterX(),
+                getCenterY(),
+                0
+            )
+            webView.dispatchTouchEvent(moveEvent)
+            moveEvent.recycle()
+        }
+    }
+
+    private fun toggleDrag() {
+        val now = SystemClock.uptimeMillis()
+        if (!isDragging) {
+            isDragging = true
+            dragDownTime = now
+            updateCursorAppearance(true)
+            val down = MotionEvent.obtain(dragDownTime, now, MotionEvent.ACTION_DOWN, getCenterX(), getCenterY(), 0)
+            webView.dispatchTouchEvent(down)
+            down.recycle()
+        } else {
+            isDragging = false
+            updateCursorAppearance(false)
+            val up = MotionEvent.obtain(dragDownTime, now, MotionEvent.ACTION_UP, getCenterX(), getCenterY(), 0)
+            webView.dispatchTouchEvent(up)
+            up.recycle()
+        }
+    }
+
+    private fun simulateClick(x: Float, y: Float) {
+        val downTime = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
+        val up = MotionEvent.obtain(downTime, downTime + 40, MotionEvent.ACTION_UP, x, y, 0)
+        webView.dispatchTouchEvent(down)
+        webView.dispatchTouchEvent(up)
+        down.recycle()
+        up.recycle()
+    }
+
     private fun injectTvScript() {
         val js = """
             (function() {
                 if (window.__tvInjected) return;
                 window.__tvInjected = true;
 
-                // Función para ir al siguiente vídeo
+                const style = document.createElement('style');
+                style.textContent = `
+                    [data-e2e="nav-explore"], [data-e2e="nav-live"],
+                    [data-e2e="nav-following"], [data-e2e="nav-upload"],
+                    [class*="DivSideNavPlaceholderContainer"],
+                    [class*="DivSideNavContainer"],
+                    [class*="DivHeaderContainer"],
+                    [class*="DivBannerContainer"],
+                    [class*="DivPromotionBanner"],
+                    footer { display: none !important; }
+                    * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+                `;
+                document.head.appendChild(style);
+
                 window.__nextVideo = function() {
-                    window.dispatchEvent(new KeyboardEvent('keydown', {
-                        key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true
-                    }));
+                    const nextBtn = document.querySelector('[data-e2e="arrow-right"], [data-e2e="feed-next"], button[aria-label*="next" i], button[aria-label*="siguiente" i]');
+                    if (nextBtn) {
+                        nextBtn.click();
+                    } else {
+                        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true }));
+                        window.scrollBy({ top: window.innerHeight, behavior: 'smooth' });
+                    }
                 };
 
-                // Función para ir al vídeo anterior
                 window.__prevVideo = function() {
-                    window.dispatchEvent(new KeyboardEvent('keydown', {
-                        key: 'ArrowUp', code: 'ArrowUp', keyCode: 38, bubbles: true
-                    }));
+                    const prevBtn = document.querySelector('[data-e2e="arrow-left"], [data-e2e="feed-prev"], button[aria-label*="previous" i], button[aria-label*="anterior" i]');
+                    if (prevBtn) {
+                        prevBtn.click();
+                    } else {
+                        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38, bubbles: true }));
+                        window.scrollBy({ top: -window.innerHeight, behavior: 'smooth' });
+                    }
                 };
 
-                // Función Me Gusta
                 window.__likeVideo = function() {
-                    const btn = document.querySelector('[data-e2e="like-icon"], [data-e2e="browse-like-icon"]');
+                    const btn = document.querySelector('[data-e2e="like-icon"], [data-e2e="browse-like-icon"], [data-e2e="feed-like-icon"]');
                     if (btn) btn.click();
                 };
 
-                // Función Comentarios
                 window.__toggleComments = function() {
-                    const btn = document.querySelector('[data-e2e="comment-icon"], [data-e2e="browse-comment-icon"]');
+                    const closeBtn = document.querySelector('[data-e2e="browse-close"]');
+                    if (closeBtn) {
+                        closeBtn.click();
+                        return;
+                    }
+                    const btn = document.querySelector('[data-e2e="comment-icon"], [data-e2e="browse-comment-icon"], [data-e2e="feed-comment-icon"]');
                     if (btn) btn.click();
                 };
 
-                // 1. Auto-scroll al finalizar el vídeo
-                setInterval(() => {
-                    document.querySelectorAll('video').forEach(video => {
-                        if (video.dataset.tvHooked) return;
-                        video.dataset.tvHooked = 'true';
-                        video.loop = false; // Desactiva bucle para que dispare 'ended'
-                        video.addEventListener('ended', () => {
-                            window.__nextVideo();
-                        });
-                    });
-                }, 1500);
+                const hookVideo = (video) => {
+                    if (video.dataset.tvHooked) return;
+                    video.dataset.tvHooked = 'true';
+                    video.loop = false;
+                    video.preload = 'metadata';
+                    video.addEventListener('ended', () => window.__nextVideo());
+                };
 
-                // 2. Doble clic en pantalla -> Me gusta
-                document.addEventListener('dblclick', () => {
-                    window.__likeVideo();
+                document.querySelectorAll('video').forEach(hookVideo);
+                const observer = new MutationObserver(() => {
+                    document.querySelectorAll('video').forEach(hookVideo);
                 });
+                observer.observe(document.body, { childList: true, subtree: true });
 
-                // 3. Barra flotante TV (Comentarios)
-                const bar = document.createElement('div');
-                bar.style.cssText = 'position:fixed;bottom:24px;right:24px;z-index:99999;display:flex;gap:10px;';
-                
-                const cBtn = document.createElement('button');
-                cBtn.textContent = '💬 Comentarios';
-                cBtn.style.cssText = 'padding:10px 18px;font-size:15px;border:none;border-radius:999px;background:rgba(0,0,0,0.75);color:#fff;cursor:pointer;';
-                cBtn.onclick = () => window.__toggleComments();
-
-                bar.appendChild(cBtn);
-                document.body.appendChild(bar);
+                document.addEventListener('dblclick', () => window.__likeVideo());
             })();
         """.trimIndent()
         webView.evaluateJavascript(js, null)
     }
 
-    // Control con el mando del Firestick / Chromecast
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        return when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_DOWN -> {
-                webView.evaluateJavascript("window.__nextVideo && window.__nextVideo();", null)
-                true
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val step = when {
+                isDragging -> 8f
+                event.repeatCount > 5 -> 30f
+                event.repeatCount > 2 -> 18f
+                else -> 10f
             }
-            KeyEvent.KEYCODE_DPAD_UP -> {
-                webView.evaluateJavascript("window.__prevVideo && window.__prevVideo();", null)
-                true
-            }
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                val now = System.currentTimeMillis()
-                if (now - lastOkPressTime < 450) {
-                    // Doble pulsación rápida en OK -> Me gusta
-                    webView.evaluateJavascript("window.__likeVideo && window.__likeVideo();", null)
+
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    toggleDrag()
+                    return true
                 }
-                lastOkPressTime = now
-                super.onKeyDown(keyCode, event)
-            }
-            KeyEvent.KEYCODE_MENU -> {
-                // Botón menú del mando -> Abrir/cerrar comentarios
-                webView.evaluateJavascript("window.__toggleComments && window.__toggleComments();", null)
-                true
-            }
-            KeyEvent.KEYCODE_BACK -> {
-                if (webView.canGoBack()) {
-                    webView.goBack()
-                    true
-                } else {
-                    super.onKeyDown(keyCode, event)
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    webView.evaluateJavascript("window.__nextVideo && window.__nextVideo();", null)
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    webView.evaluateJavascript("window.__prevVideo && window.__prevVideo();", null)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    cursorY -= step
+                    updateCursorPosition()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    cursorY += step
+                    updateCursorPosition()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    cursorX -= step
+                    updateCursorPosition()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    cursorX += step
+                    updateCursorPosition()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    if (isDragging) {
+                        toggleDrag()
+                        return true
+                    }
+                    val now = System.currentTimeMillis()
+                    if (now - lastOkPressTime < 450) {
+                        webView.evaluateJavascript("window.__likeVideo && window.__likeVideo();", null)
+                        lastOkPressTime = 0L
+                    } else {
+                        simulateClick(getCenterX(), getCenterY())
+                        lastOkPressTime = now
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_MENU -> {
+                    webView.evaluateJavascript("window.__toggleComments && window.__toggleComments();", null)
+                    return true
+                }
+                KeyEvent.KEYCODE_BACK -> {
+                    if (isDragging) {
+                        toggleDrag()
+                        return true
+                    }
+                    if (webView.canGoBack()) {
+                        webView.goBack()
+                        return true
+                    }
                 }
             }
-            else -> super.onKeyDown(keyCode, event)
         }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onPause() {

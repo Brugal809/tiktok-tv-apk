@@ -1,0 +1,11 @@
+{
+  "autoScroll": true,
+  "autoScrollSeconds": 180,
+  "advanceOnEnd": true,
+  "cursorSizeDp": 34,
+  "cursorSpeed": 19,
+  "hideCursor": true,
+  "keepScreenOn": true,
+  "lowResourceMode": false,
+  "layout": "cinema"
+}

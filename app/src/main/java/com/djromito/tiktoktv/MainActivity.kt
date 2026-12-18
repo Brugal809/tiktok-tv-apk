@@ -6,7 +6,10 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -30,6 +33,23 @@ class MainActivity : Activity() {
     // Estado de arrastre (para puzzles de verificación humana)
     private var isDragging = false
     private var dragDownTime = 0L
+
+    // Autodeslizamiento automático cada 3 minutos sin tocar el mando
+    private val autoScrollDelayMs = 3 * 60 * 1000L
+    private val autoScrollHandler = Handler(Looper.getMainLooper())
+    private val autoScrollRunnable = object : Runnable {
+        override fun run() {
+            if (!isDragging && webView.width > 0 && webView.height > 0) {
+                simulateClick(webView.width * 0.93f, webView.height * 0.60f)
+            }
+            autoScrollHandler.postDelayed(this, autoScrollDelayMs)
+        }
+    }
+
+    private fun resetAutoScrollTimer() {
+        autoScrollHandler.removeCallbacks(autoScrollRunnable)
+        autoScrollHandler.postDelayed(autoScrollRunnable, autoScrollDelayMs)
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -82,6 +102,7 @@ class MainActivity : Activity() {
         }
 
         webView.loadUrl("https://www.tiktok.com/foryou")
+        resetAutoScrollTimer()
     }
 
     private fun updateCursorAppearance(dragging: Boolean) {
@@ -117,7 +138,9 @@ class MainActivity : Activity() {
                 getCenterX(),
                 getCenterY(),
                 0
-            )
+            ).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
             webView.dispatchTouchEvent(moveEvent)
             moveEvent.recycle()
         }
@@ -129,13 +152,17 @@ class MainActivity : Activity() {
             isDragging = true
             dragDownTime = now
             updateCursorAppearance(true)
-            val down = MotionEvent.obtain(dragDownTime, now, MotionEvent.ACTION_DOWN, getCenterX(), getCenterY(), 0)
+            val down = MotionEvent.obtain(dragDownTime, now, MotionEvent.ACTION_DOWN, getCenterX(), getCenterY(), 0).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
             webView.dispatchTouchEvent(down)
             down.recycle()
         } else {
             isDragging = false
             updateCursorAppearance(false)
-            val up = MotionEvent.obtain(dragDownTime, now, MotionEvent.ACTION_UP, getCenterX(), getCenterY(), 0)
+            val up = MotionEvent.obtain(dragDownTime, now, MotionEvent.ACTION_UP, getCenterX(), getCenterY(), 0).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
             webView.dispatchTouchEvent(up)
             up.recycle()
         }
@@ -143,8 +170,12 @@ class MainActivity : Activity() {
 
     private fun simulateClick(x: Float, y: Float) {
         val downTime = SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
-        val up = MotionEvent.obtain(downTime, downTime + 40, MotionEvent.ACTION_UP, x, y, 0)
+        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0).apply {
+            source = InputDevice.SOURCE_TOUCHSCREEN
+        }
+        val up = MotionEvent.obtain(downTime, downTime + 40, MotionEvent.ACTION_UP, x, y, 0).apply {
+            source = InputDevice.SOURCE_TOUCHSCREEN
+        }
         webView.dispatchTouchEvent(down)
         webView.dispatchTouchEvent(up)
         down.recycle()
@@ -167,7 +198,13 @@ class MainActivity : Activity() {
                     [class*="DivBannerContainer"],
                     [class*="DivPromotionBanner"],
                     footer { display: none !important; }
-                    * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+                    * {
+                        animation-duration: 0.01ms !important;
+                        transition-duration: 0.01ms !important;
+                        backdrop-filter: none !important;
+                        filter: none !important;
+                        box-shadow: none !important;
+                    }
                 `;
                 document.head.appendChild(style);
 
@@ -177,7 +214,7 @@ class MainActivity : Activity() {
                         nextBtn.click();
                     } else {
                         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true }));
-                        window.scrollBy({ top: window.innerHeight, behavior: 'smooth' });
+                        window.scrollBy({ top: window.innerHeight, behavior: 'instant' });
                     }
                 };
 
@@ -187,7 +224,7 @@ class MainActivity : Activity() {
                         prevBtn.click();
                     } else {
                         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38, bubbles: true }));
-                        window.scrollBy({ top: -window.innerHeight, behavior: 'smooth' });
+                        window.scrollBy({ top: -window.innerHeight, behavior: 'instant' });
                     }
                 };
 
@@ -228,6 +265,8 @@ class MainActivity : Activity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
+            resetAutoScrollTimer()
+
             val step = when {
                 isDragging -> 8f
                 event.repeatCount > 5 -> 30f
@@ -241,11 +280,13 @@ class MainActivity : Activity() {
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                    webView.evaluateJavascript("window.__nextVideo && window.__nextVideo();", null)
+                    // Pulsa directamente la flecha abajo (v) en pantalla
+                    simulateClick(webView.width * 0.93f, webView.height * 0.60f)
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                    webView.evaluateJavascript("window.__prevVideo && window.__prevVideo();", null)
+                    // Pulsa directamente la flecha arriba (^) en pantalla
+                    simulateClick(webView.width * 0.93f, webView.height * 0.52f)
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_UP -> {
@@ -302,8 +343,14 @@ class MainActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onResume() {
+        super.onResume()
+        resetAutoScrollTimer()
+    }
+
     override fun onPause() {
         super.onPause()
+        autoScrollHandler.removeCallbacks(autoScrollRunnable)
         CookieManager.getInstance().flush()
     }
 }

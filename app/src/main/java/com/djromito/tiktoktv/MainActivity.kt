@@ -13,16 +13,13 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import android.view.WindowManager
-import org.json.JSONObject
-import android.webkit.WebResourceRequest
-import android.net.Uri
 
 class MainActivity : Activity() {
 
@@ -30,58 +27,77 @@ class MainActivity : Activity() {
     private lateinit var cursorView: View
     private var lastOkPressTime = 0L
 
+    // Configuración aplicada desde tu JSON
+    private val autoScrollEnabled = true
+    private val autoScrollSeconds = 180L
+    private val advanceOnEnd = true
+    private val cursorSizeDp = 34
+    private val cursorBaseSpeed = 19f
+    private val hideCursorEnabled = true
+    private val hideCursorDelayMs = 4000L
+    private val keepScreenOn = true
+    private val lowResourceMode = false
+    private val cinemaLayout = true
+
     private var cursorX = 500f
     private var cursorY = 300f
-    private lateinit var config: JSONObject
-    private val cursorSize by lazy { (config.optInt("cursorSizeDp", 34) * resources.displayMetrics.density).toInt().coerceAtLeast(1) }
-    private val cursorHandler = Handler(Looper.getMainLooper())
-    private val hideCursorTask = Runnable { if (!isDragging) cursorView.visibility = View.INVISIBLE }
-    private fun showCursor() {
-        cursorView.visibility = View.VISIBLE
-        cursorHandler.removeCallbacks(hideCursorTask)
-        if (config.optBoolean("hideCursor", true)) cursorHandler.postDelayed(hideCursorTask, 3500)
-    }
-    private fun trusted(url: String?): Boolean {
-        val u = Uri.parse(url ?: "")
-        return u.scheme == "https" && u.host in setOf("www.tiktok.com", "tiktok.com")
-    }
-    private fun navigateVideo(next: Boolean) {
-        if (!trusted(webView.url) || isDragging) return
-        val fn = if (next) "__nextVideo" else "__prevVideo"
-        webView.evaluateJavascript("window.$fn && window.$fn();", null)
-    }
+    private var cursorSizePx = 34
 
-    // Estado de arrastre (para puzzles de verificación humana)
+    // Estado de arrastre (para captchas)
     private var isDragging = false
     private var dragDownTime = 0L
 
-    // Autodeslizamiento automático cada 3 minutos sin tocar el mando
-    private val autoScrollDelayMs get() = config.optInt("autoScrollSeconds", 180).coerceIn(10, 3600) * 1000L
-    private val autoScrollHandler = Handler(Looper.getMainLooper())
+    private val handler = Handler(Looper.getMainLooper())
+
     private val autoScrollRunnable = object : Runnable {
         override fun run() {
-            if (!isDragging && webView.width > 0 && webView.height > 0) {
-                navigateVideo(true)
+            if (autoScrollEnabled && !isDragging && webView.width > 0 && webView.height > 0) {
+                simulateClick(webView.width * 0.93f, webView.height * 0.60f)
             }
-            autoScrollHandler.postDelayed(this, autoScrollDelayMs)
+            if (autoScrollEnabled) {
+                handler.postDelayed(this, autoScrollSeconds * 1000L)
+            }
+        }
+    }
+
+    private val hideCursorRunnable = Runnable {
+        if (hideCursorEnabled && !isDragging) {
+            cursorView.visibility = View.INVISIBLE
         }
     }
 
     private fun resetAutoScrollTimer() {
-        autoScrollHandler.removeCallbacks(autoScrollRunnable)
-        if (config.optBoolean("autoScroll", true)) autoScrollHandler.postDelayed(autoScrollRunnable, autoScrollDelayMs)
+        handler.removeCallbacks(autoScrollRunnable)
+        if (autoScrollEnabled) {
+            handler.postDelayed(autoScrollRunnable, autoScrollSeconds * 1000L)
+        }
+    }
+
+    private fun showCursorTemporarily() {
+        cursorView.visibility = View.VISIBLE
+        handler.removeCallbacks(hideCursorRunnable)
+        if (hideCursorEnabled && !isDragging) {
+            handler.postDelayed(hideCursorRunnable, hideCursorDelayMs)
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        config = JSONObject(assets.open("tv-config.json").bufferedReader().use { it.readText() })
-        if (config.optBoolean("keepScreenOn", true)) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        if (keepScreenOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+
+        cursorSizePx = (cursorSizeDp * resources.displayMetrics.density).toInt().coerceAtLeast(24)
+
+        val root = FrameLayout(this)
 
         webView = WebView(this)
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        webView.setLayerType(
+            if (lowResourceMode) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE,
+            null
+        )
         webView.isFocusable = true
         webView.isFocusableInTouchMode = true
         root.addView(webView, FrameLayout.LayoutParams(
@@ -91,14 +107,15 @@ class MainActivity : Activity() {
 
         cursorView = View(this)
         updateCursorAppearance(false)
-        root.addView(cursorView, FrameLayout.LayoutParams(cursorSize, cursorSize))
+        root.addView(cursorView, FrameLayout.LayoutParams(cursorSizePx, cursorSizePx))
 
         setContentView(root)
 
         webView.post {
-            cursorX = (webView.width - cursorSize) / 2f
-            cursorY = (webView.height - cursorSize) / 2f
+            cursorX = webView.width / 2f
+            cursorY = webView.height / 2f
             updateCursorPosition()
+            showCursorTemporarily()
         }
 
         val cookieManager = CookieManager.getInstance()
@@ -111,18 +128,16 @@ class MainActivity : Activity() {
             databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
             cacheMode = WebSettings.LOAD_DEFAULT
-            allowFileAccess = false
-            allowContentAccess = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            setRenderPriority(WebSettings.RenderPriority.HIGH)
             loadsImagesAutomatically = true
-            userAgentString = userAgentString.replace("; wv", "")
+            userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
         }
 
         webView.webChromeClient = WebChromeClient()
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                if (trusted(url)) injectTvScript()
+                injectTvScript()
             }
         }
 
@@ -131,6 +146,7 @@ class MainActivity : Activity() {
     }
 
     private fun updateCursorAppearance(dragging: Boolean) {
+        val inset = (cursorSizePx * 0.36f).toInt()
         val outer = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(if (dragging) Color.argb(200, 254, 44, 85) else Color.argb(210, 255, 255, 255))
@@ -141,19 +157,17 @@ class MainActivity : Activity() {
             setColor(if (dragging) Color.WHITE else Color.RED)
         }
         val layer = LayerDrawable(arrayOf(outer, dot)).apply {
-            val inset = cursorSize / 3
             setLayerInset(1, inset, inset, inset, inset)
         }
         cursorView.background = layer
     }
 
-    private fun getCenterX() = cursorX + cursorSize / 2f
-    private fun getCenterY() = cursorY + cursorSize / 2f
+    private fun getCenterX() = cursorX + cursorSizePx / 2f
+    private fun getCenterY() = cursorY + cursorSizePx / 2f
 
     private fun updateCursorPosition() {
-        showCursor()
-        cursorX = cursorX.coerceIn(0f, (webView.width - cursorSize).toFloat().coerceAtLeast(0f))
-        cursorY = cursorY.coerceIn(0f, (webView.height - cursorSize).toFloat().coerceAtLeast(0f))
+        cursorX = cursorX.coerceIn(0f, (webView.width - cursorSizePx).toFloat().coerceAtLeast(0f))
+        cursorY = cursorY.coerceIn(0f, (webView.height - cursorSizePx).toFloat().coerceAtLeast(0f))
         cursorView.x = cursorX
         cursorView.y = cursorY
 
@@ -174,11 +188,12 @@ class MainActivity : Activity() {
     }
 
     private fun toggleDrag() {
-        showCursor()
         val now = SystemClock.uptimeMillis()
         if (!isDragging) {
             isDragging = true
             dragDownTime = now
+            cursorView.visibility = View.VISIBLE
+            handler.removeCallbacks(hideCursorRunnable)
             updateCursorAppearance(true)
             val down = MotionEvent.obtain(dragDownTime, now, MotionEvent.ACTION_DOWN, getCenterX(), getCenterY(), 0).apply {
                 source = InputDevice.SOURCE_TOUCHSCREEN
@@ -193,6 +208,7 @@ class MainActivity : Activity() {
             }
             webView.dispatchTouchEvent(up)
             up.recycle()
+            showCursorTemporarily()
         }
     }
 
@@ -211,43 +227,30 @@ class MainActivity : Activity() {
     }
 
     private fun injectTvScript() {
+        val cinemaCss = if (cinemaLayout) {
+            """
+                [data-e2e="nav-explore"], [data-e2e="nav-live"],
+                [data-e2e="nav-following"], [data-e2e="nav-upload"],
+                [class*="DivSideNavPlaceholderContainer"],
+                [class*="DivSideNavContainer"],
+                [class*="DivHeaderContainer"],
+                [class*="DivBannerContainer"],
+                [class*="DivPromotionBanner"],
+                footer { display: none !important; }
+                * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+            """.trimIndent()
+        } else ""
+
         val js = """
             (function() {
                 if (window.__tvInjected) return;
                 window.__tvInjected = true;
-                const cfg = ${config.toString()};
-                let lastAdvance = 0;
-                const activeVideo = () => Array.from(document.querySelectorAll('video')).filter(v => {
-                    const r = v.getBoundingClientRect();
-                    return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight;
-                }).sort((a,b) => Math.abs(a.getBoundingClientRect().top) - Math.abs(b.getBoundingClientRect().top))[0];
 
                 const style = document.createElement('style');
-                style.textContent = cfg.layout === "cinema" ? `
-                    [data-e2e="nav-explore"], [data-e2e="nav-live"],
-                    [data-e2e="nav-following"], [data-e2e="nav-upload"],
-                    [class*="DivSideNavPlaceholderContainer"],
-                    [class*="DivSideNavContainer"],
-                    [class*="DivHeaderContainer"],
-                    [class*="DivBannerContainer"],
-                    [class*="DivPromotionBanner"],
-                    footer { display: none !important; }
-                    video { object-fit: contain !important; }
-                ` : "";
-                if (cfg.lowResourceMode) style.textContent += `
-                    * {
-                        animation-duration: 0.01ms !important;
-                        transition-duration: 0.01ms !important;
-                        backdrop-filter: none !important;
-                        filter: none !important;
-                        box-shadow: none !important;
-                    }
-                `;
+                style.textContent = `$cinemaCss`;
                 document.head.appendChild(style);
 
                 window.__nextVideo = function() {
-                    if (document.hidden || document.querySelector('[role="dialog"]') || Date.now() - lastAdvance < 1200) return;
-                    lastAdvance = Date.now();
                     const nextBtn = document.querySelector('[data-e2e="arrow-right"], [data-e2e="feed-next"], button[aria-label*="next" i], button[aria-label*="siguiente" i]');
                     if (nextBtn) {
                         nextBtn.click();
@@ -285,22 +288,20 @@ class MainActivity : Activity() {
                 const hookVideo = (video) => {
                     if (video.dataset.tvHooked) return;
                     video.dataset.tvHooked = 'true';
-                    if (cfg.advanceOnEnd) video.loop = false;
-                    if (cfg.lowResourceMode) video.preload = 'metadata';
-                    video.addEventListener('ended', () => { if (cfg.advanceOnEnd && video === activeVideo()) window.__nextVideo(); });
+                    video.loop = false;
+                    video.preload = 'metadata';
+                    if ($advanceOnEnd) {
+                        video.addEventListener('ended', () => window.__nextVideo());
+                    }
                 };
 
                 document.querySelectorAll('video').forEach(hookVideo);
-                const observer = new MutationObserver(records => {
-                    for (const record of records) for (const node of record.addedNodes) {
-                        if (node.nodeType !== 1) continue;
-                        if (node.matches('video')) hookVideo(node);
-                        node.querySelectorAll('video').forEach(hookVideo);
-                    }
+                const observer = new MutationObserver(() => {
+                    document.querySelectorAll('video').forEach(hookVideo);
                 });
                 observer.observe(document.body, { childList: true, subtree: true });
 
-                window.addEventListener("pagehide", () => observer.disconnect(), {once:true});
+                document.addEventListener('dblclick', () => window.__likeVideo());
             })();
         """.trimIndent()
         webView.evaluateJavascript(js, null)
@@ -309,13 +310,13 @@ class MainActivity : Activity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
             resetAutoScrollTimer()
-            if (event.repeatCount > 0 && event.keyCode !in setOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)) return true
+            showCursorTemporarily()
 
             val step = when {
                 isDragging -> 8f
-                event.repeatCount > 5 -> config.optInt("cursorSpeed", 19) * 3f
-                event.repeatCount > 2 -> config.optInt("cursorSpeed", 19) * 1.8f
-                else -> config.optInt("cursorSpeed", 19).toFloat()
+                event.repeatCount > 5 -> cursorBaseSpeed + 16f
+                event.repeatCount > 2 -> cursorBaseSpeed + 8f
+                else -> cursorBaseSpeed
             }
 
             when (event.keyCode) {
@@ -324,13 +325,11 @@ class MainActivity : Activity() {
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                    // Pulsa directamente la flecha abajo (v) en pantalla
-                    navigateVideo(true)
+                    simulateClick(webView.width * 0.93f, webView.height * 0.60f)
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                    // Pulsa directamente la flecha arriba (^) en pantalla
-                    navigateVideo(false)
+                    simulateClick(webView.width * 0.93f, webView.height * 0.52f)
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_UP -> {
@@ -358,12 +357,18 @@ class MainActivity : Activity() {
                         toggleDrag()
                         return true
                     }
-                    showCursor()
-                    simulateClick(getCenterX(), getCenterY())
+                    val now = System.currentTimeMillis()
+                    if (now - lastOkPressTime < 450) {
+                        webView.evaluateJavascript("window.__likeVideo && window.__likeVideo();", null)
+                        lastOkPressTime = 0L
+                    } else {
+                        simulateClick(getCenterX(), getCenterY())
+                        lastOkPressTime = now
+                    }
                     return true
                 }
                 KeyEvent.KEYCODE_MENU -> {
-                    if (trusted(webView.url)) webView.evaluateJavascript("window.__toggleComments && window.__toggleComments();", null)
+                    webView.evaluateJavascript("window.__toggleComments && window.__toggleComments();", null)
                     return true
                 }
                 KeyEvent.KEYCODE_BACK -> {
@@ -383,30 +388,14 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        webView.onResume()
         resetAutoScrollTimer()
+        showCursorTemporarily()
     }
 
     override fun onPause() {
         super.onPause()
-        if (isDragging) {
-            val cancel = MotionEvent.obtain(dragDownTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL, getCenterX(), getCenterY(), 0)
-            webView.dispatchTouchEvent(cancel)
-            cancel.recycle()
-            isDragging = false
-            updateCursorAppearance(false)
-        }
-        webView.onPause()
-        cursorHandler.removeCallbacksAndMessages(null)
-        autoScrollHandler.removeCallbacks(autoScrollRunnable)
+        handler.removeCallbacks(autoScrollRunnable)
+        handler.removeCallbacks(hideCursorRunnable)
         CookieManager.getInstance().flush()
-    }
-    override fun onDestroy() {
-        autoScrollHandler.removeCallbacksAndMessages(null)
-        cursorHandler.removeCallbacksAndMessages(null)
-        webView.stopLoading()
-        (webView.parent as? FrameLayout)?.removeView(webView)
-        webView.destroy()
-        super.onDestroy()
     }
 }
